@@ -15,11 +15,11 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      # 1. Checkout repository
+      # 1. Checkout
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Download OnyxLauncher source
+      # 2. Download launcher source
       - name: Download OnyxLauncher source
         shell: bash
         run: |
@@ -28,37 +28,44 @@ jobs:
           git checkout 6f64cba48248a54da50f928a0e811de9d16a6bce
           git submodule update --init --recursive
 
-      # 3. Setup Java
+      # 3. Java 21
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      # 4. Check Android SDK
+      # 4. Android SDK
       - name: Check Android SDK
+        shell: bash
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           test -d "$ANDROID_HOME"
-          ls "$ANDROID_HOME/cmdline-tools"
 
-      # 5. Setup Gradle
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -name sdkmanager -type f | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::SDK Manager not found"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+      # 5. Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      # 6. Install Android NDK
+      # 6. Install NDK
       - name: Install Android NDK
         shell: bash
         run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-
-          chmod +x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" "ndk;25.2.9519653"
 
-      # 7. Generate Debug Keystore
+      # 7. Generate Keystore
       - name: Generate Debug Keystore
         working-directory: engine
         shell: bash
@@ -78,7 +85,7 @@ jobs:
 
           test -f app_onyxlauncher/debug.keystore
 
-      # 8. Prepare native libraries
+      # 8. Native libraries
       - name: Prepare native libraries
         working-directory: engine
         shell: bash
@@ -115,8 +122,14 @@ jobs:
         if: success()
         shell: bash
         run: |
-          find engine/app_onyxlauncher/build/outputs/apk/debug \
-            -name "*.apk" -type f -ls
+          APK_DIR="engine/app_onyxlauncher/build/outputs/apk/debug"
+
+          if ! compgen -G "$APK_DIR/*.apk" > /dev/null; then
+            echo "::error::APK was not generated"
+            exit 1
+          fi
+
+          ls -lh "$APK_DIR"/*.apk
 
       # 11. Upload APK
       - name: Upload RedShift APK
@@ -127,7 +140,7 @@ jobs:
           path: engine/app_onyxlauncher/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      # 12. Upload Error Log
+      # 12. Upload error log
       - name: Upload Build Error Log
         if: failure()
         uses: actions/upload-artifact@v4
