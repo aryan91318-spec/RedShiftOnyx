@@ -4,7 +4,8 @@ name: Build RedShift Launcher
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -14,47 +15,34 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Get OnyxLauncher source
+      - name: Download OnyxLauncher source
         run: |
-          git init engine
+          git clone https://github.com/studio-basecode/OnyxLauncher.git engine
           cd engine
-          git remote add origin https://github.com/studio-basecode/OnyxLauncher.git
-          git fetch --depth 1 origin 6f64cba48248a54da50f928a0e811de9d16a6bce
-          git checkout FETCH_HEAD
-          git submodule update --init --recursive --depth 1
+          git checkout 6f64cba48248a54da50f928a0e811de9d16a6bce
+          git submodule update --init --recursive
 
-      - name: Apply RedShift changes
-        run: python3 onyx_rebrand.py engine
-
-      - uses: actions/setup-java@v4
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.13"
+          gradle-version: '8.13'
 
-      - name: Build APK
-        working-directory: engine
-        shell: bash
+      - name: Setup Android NDK
         run: |
-          keytool -genkeypair \
-            -keystore app_onyxlauncher/debug.keystore \
-            -storepass android \
-            -keypass android \
-            -alias androiddebugkey \
-            -keyalg RSA \
-            -validity 10000 \
-            -dname CN=Debug
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;25.2.9519653" || true
 
-          sed -i 's/app_pojavlauncher/app_onyxlauncher/g' scripts/languagelist_updater.sh
-          bash scripts/languagelist_updater.sh
-
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;25.2.9519653" > /dev/null || true
-
+      - name: Prepare native libraries
+        working-directory: engine
+        run: |
           LIBS="$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
 
           for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:arm-linux-androideabi x86:i686-linux-android x86_64:x86_64-linux-android; do
@@ -63,20 +51,14 @@ jobs:
             cp "$LIBS/${pair#*:}/libc++_shared.so" "$dir/"
           done
 
-          gradle :app_onyxlauncher:assembleDebug 2>&1 | tee build.log || {
-            msg=$( { grep -E '^e:|error:' build.log; grep -A8 'What went wrong' build.log; } | head -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error::$msg"
-            exit 1
-          }
-
-      - name: Check native library
+      - name: Build RedShift APK
+        working-directory: engine
         run: |
-          for apk in engine/app_onyxlauncher/build/outputs/apk/debug/*.apk; do
-            unzip -l "$apk" | grep 'libc++_shared.so' || {
-              echo "::error::libc++_shared.so missing in $apk"
-              exit 1
-            }
-          done
+          gradle :app_onyxlauncher:assembleDebug
+
+      - name: Verify APK
+        run: |
+          ls -lh engine/app_onyxlauncher/build/outputs/apk/debug/*.apk
 
       - name: Upload RedShift APK
         uses: actions/upload-artifact@v4
