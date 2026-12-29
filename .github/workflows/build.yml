@@ -31,18 +31,25 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      - name: Setup Android NDK
+      - name: Install Android NDK
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;25.2.9519653" || true
+          yes | sdkmanager --licenses
+          sdkmanager "ndk;25.2.9519653"
 
       - name: Prepare native libraries
         working-directory: engine
+        shell: bash
         run: |
+          set -e
+
           LIBS="$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
 
           for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:arm-linux-androideabi x86:i686-linux-android x86_64:x86_64-linux-android; do
@@ -53,16 +60,32 @@ jobs:
 
       - name: Build RedShift APK
         working-directory: engine
+        shell: bash
         run: |
-          gradle :app_onyxlauncher:assembleDebug
+          set -o pipefail
+          gradle :app_onyxlauncher:assembleDebug \
+            --stacktrace \
+            --info \
+            --warning-mode all 2>&1 | tee build.log
 
       - name: Verify APK
+        if: success()
         run: |
-          ls -lh engine/app_onyxlauncher/build/outputs/apk/debug/*.apk
+          find engine/app_onyxlauncher/build/outputs/apk/debug \
+            -name "*.apk" -type f -ls
 
       - name: Upload RedShift APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: RedShift-Offline-Login-Source
           path: engine/app_onyxlauncher/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Upload build error log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RedShift-Build-Error-Log
+          path: engine/build.log
+          if-no-files-found: warn
