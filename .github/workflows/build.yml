@@ -15,61 +15,111 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Download OnyxLauncher source
       - name: Download OnyxLauncher source
+        shell: bash
         run: |
           git clone https://github.com/studio-basecode/OnyxLauncher.git engine
           cd engine
           git checkout 6f64cba48248a54da50f928a0e811de9d16a6bce
           git submodule update --init --recursive
 
+      # 3. Setup Java
       - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
+      # 4. Check Android SDK
       - name: Check Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           test -d "$ANDROID_HOME"
           ls "$ANDROID_HOME/cmdline-tools"
 
+      # 5. Setup Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
+      # 6. Install Android NDK
       - name: Install Android NDK
+        shell: bash
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;25.2.9519653"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
+          chmod +x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "ndk;25.2.9519653"
+
+      # 7. Generate Debug Keystore
+      - name: Generate Debug Keystore
+        working-directory: engine
+        shell: bash
+        run: |
+          mkdir -p app_onyxlauncher
+
+          keytool -genkeypair \
+            -v \
+            -keystore app_onyxlauncher/debug.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=RedShift Launcher, OU=Android, O=RedShift, C=IN"
+
+          test -f app_onyxlauncher/debug.keystore
+
+      # 8. Prepare native libraries
       - name: Prepare native libraries
         working-directory: engine
         shell: bash
         run: |
           set -e
+
           LIBS="$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
 
-          for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:arm-linux-androideabi x86:i686-linux-android x86_64:x86_64-linux-android; do
+          for pair in \
+            arm64-v8a:aarch64-linux-android \
+            armeabi-v7a:arm-linux-androideabi \
+            x86:i686-linux-android \
+            x86_64:x86_64-linux-android
+          do
             dir="app_onyxlauncher/src/main/jniLibs/${pair%:*}"
             mkdir -p "$dir"
             cp "$LIBS/${pair#*:}/libc++_shared.so" "$dir/"
           done
 
+      # 9. Build APK
       - name: Build RedShift APK
         working-directory: engine
         shell: bash
         run: |
           set -o pipefail
+
           gradle :app_onyxlauncher:assembleDebug \
             --stacktrace \
-            --info 2>&1 | tee build.log
+            --info \
+            2>&1 | tee build.log
 
-      - name: Upload APK
+      # 10. Verify APK
+      - name: Verify APK
+        if: success()
+        shell: bash
+        run: |
+          find engine/app_onyxlauncher/build/outputs/apk/debug \
+            -name "*.apk" -type f -ls
+
+      # 11. Upload APK
+      - name: Upload RedShift APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
@@ -77,11 +127,11 @@ jobs:
           path: engine/app_onyxlauncher/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Upload error log
+      # 12. Upload Error Log
+      - name: Upload Build Error Log
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: RedShift-Build-Error-Log
           path: engine/build.log
           if-no-files-found: warn
-
