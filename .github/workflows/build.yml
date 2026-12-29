@@ -28,10 +28,16 @@ jobs:
           gradle-version: "8.13"
       - name: Build APK
         working-directory: engine
+        shell: bash
         run: |
           keytool -genkeypair -keystore app_onyxlauncher/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname CN=Debug
+          sed -i 's/app_pojavlauncher/app_onyxlauncher/g' scripts/languagelist_updater.sh
           bash scripts/languagelist_updater.sh
-          gradle :app_onyxlauncher:assembleDebug
+          gradle :app_onyxlauncher:assembleDebug 2>&1 | tee build.log || {
+            msg=$( { grep -E '^e:|error:' build.log; grep -A8 'What went wrong' build.log; } | head -30 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::$msg"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: RedShiftLauncher-apk
