@@ -1,127 +1,97 @@
-
 name: Build RedShift Launcher
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-
-permissions:
-  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Get RedShift files
         uses: actions/checkout@v4
+        with:
+          path: mine
 
-      - name: Setup Java
+      - name: Get MojoLauncher engine
+        uses: actions/checkout@v4
+        with:
+          repository: MojoLauncher/MojoLauncher
+          path: mojo
+          submodules: recursive
+
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-
-      - name: Find Amethyst Source
-        shell: bash
+      - name: Add RedShift branding
         run: |
-          set -e
+          mkdir -p mojo/app_mojo/src/main/res/drawable-nodpi
+          cp mine/my_bg.jpg mojo/app_mojo/src/main/res/drawable-nodpi/my_bg.jpg
+          cp mine/my_logo.png mojo/app_mojo/src/main/res/drawable-nodpi/my_logo.png
 
-          SRC=$(find . -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path './.git/*' \
-            -print -quit)
+          python3 - <<'PY'
+          import pathlib, re, sys
 
-          if [ -z "$SRC" ]; then
-            echo "::error::Amethyst Gradle source not found"
-            find . -maxdepth 4 -type f | head -100
-            exit 1
-          fi
+          files = list(pathlib.Path("mojo/app_mojo/src/main/java").rglob("LauncherActivity.java"))
 
-          SRC_DIR=$(dirname "$SRC")
+          if not files:
+              sys.exit("LauncherActivity.java not found")
 
-          echo "Source found: $SRC_DIR"
+          code = """
+                  android.widget.ImageView myBg = new android.widget.ImageView(this);
+                  myBg.setImageResource(getResources().getIdentifier("my_bg", "drawable", getPackageName()));
+                  myBg.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                  myBg.setAlpha(0.18f);
+                  addContentView(myBg, new android.view.ViewGroup.LayoutParams(-1, -1));
+          """
 
-          if [ ! -d "$SRC_DIR/app_pojavlauncher" ]; then
-            echo "::error::app_pojavlauncher module not found"
-            find "$SRC_DIR" -maxdepth 3 -type d
-            exit 1
-          fi
+          path = files[0]
+          text = path.read_text()
 
-          echo "SOURCE_DIR=$GITHUB_WORKSPACE/${SRC_DIR#./}" >> "$GITHUB_ENV"
+          new, count = re.subn(
+              r"setContentView\\([^;]*\\);",
+              lambda m: m.group(0) + code,
+              text,
+              count=1
+          )
 
-      - name: Install Android NDK
-        shell: bash
-        run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-            -name sdkmanager -type f | head -1)
+          if count == 0:
+              sys.exit("setContentView not found")
 
-          test -n "$SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" "ndk;25.2.9519653"
+          path.write_text(new)
 
-      - name: Generate Debug Keystore
-        shell: bash
-        run: |
-          mkdir -p "$SOURCE_DIR/app_pojavlauncher"
+          manifest = pathlib.Path("mojo/app_mojo/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
 
-          keytool -genkeypair \
-            -keystore "$SOURCE_DIR/app_pojavlauncher/debug.keystore" \
-            -storepass android \
-            -keypass android \
-            -alias androiddebugkey \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=RedShift Launcher, OU=Android, O=RedShift, C=IN"
+          new, count = re.subn(
+              r'android:(icon|roundIcon)="[^"]*"',
+              r'android:\\1="@drawable/my_logo"',
+              text
+          )
 
-      - name: Prepare Native Libraries
-        shell: bash
-        run: |
-          set -e
+          if count == 0:
+              sys.exit("App icon setting not found")
 
-          LIBS="$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
-
-          for pair in \
-            arm64-v8a:aarch64-linux-android \
-            armeabi-v7a:arm-linux-androideabi \
-            x86:i686-linux-android \
-            x86_64:x86_64-linux-android
-          do
-            dir="$SOURCE_DIR/app_pojavlauncher/src/main/jniLibs/${pair%:*}"
-            mkdir -p "$dir"
-            cp "$LIBS/${pair#*:}/libc++_shared.so" "$dir/"
-          done
+          manifest.write_text(new)
+          print("RedShift branding added")
+          PY
 
       - name: Build RedShift APK
-        shell: bash
+        working-directory: mojo
         run: |
-          set -o pipefail
-          cd "$SOURCE_DIR"
+          chmod +x gradlew
+          ./gradlew :app_mojo:assembleDebug --stacktrace
 
-          gradle :app_pojavlauncher:assembleDebug \
-            --stacktrace \
-            --info 2>&1 | tee build.log
+      - name: Rename APK
+        run: |
+          mkdir -p release
+          cp mojo/app_mojo/build/outputs/apk/debug/*.apk release/RedShift-Launcher.apk
 
       - name: Upload RedShift APK
-        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: RedShift-Offline-Login
-          path: ${{ env.SOURCE_DIR }}/app_pojavlauncher/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-      - name: Upload Error Log
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: RedShift-Build-Error-Log
-          path: ${{ env.SOURCE_DIR }}/build.log
-          if-no-files-found: warn
+          name: RedShift-Launcher-APK
+          path: release/RedShift-Launcher.apk
