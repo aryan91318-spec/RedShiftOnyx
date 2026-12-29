@@ -1,0 +1,39 @@
+name: Build RedShift Launcher
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get OnyxLauncher source
+        run: |
+          git init engine && cd engine
+          git remote add origin https://github.com/studio-basecode/OnyxLauncher.git
+          git fetch --depth 1 origin 6f64cba48248a54da50f928a0e811de9d16a6bce
+          git checkout FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+      - name: Apply RedShift changes
+        run: python3 onyx_rebrand.py engine
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Build APK
+        working-directory: engine
+        run: |
+          keytool -genkeypair -keystore app_onyxlauncher/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname CN=Debug
+          bash scripts/languagelist_updater.sh
+          gradle :app_onyxlauncher:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RedShiftLauncher-apk
+          path: engine/app_onyxlauncher/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
